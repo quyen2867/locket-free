@@ -20,6 +20,9 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Install Playwright Core
+        run: npm install --no-save playwright-core
+
       - name: Run upstream sync
         run: node scripts/sync.mjs
 
