@@ -19,13 +19,13 @@ function ensureCert(tmpDir) {
   return { keyPath, crtPath };
 }
 
-function resignMobileConfig(base64Payload, tmpDir, cert, index) {
+function resignBuffer(rawBuf, tmpDir, cert, index) {
   const rawIn = path.join(tmpDir, `in_${index}.mobileconfig`);
   const xmlRaw = path.join(tmpDir, `raw_${index}.xml`);
   const xmlNew = path.join(tmpDir, `new_${index}.xml`);
   const signedOut = path.join(tmpDir, `out_${index}.mobileconfig`);
 
-  fs.writeFileSync(rawIn, Buffer.from(base64Payload, 'base64'));
+  fs.writeFileSync(rawIn, rawBuf);
 
   try {
     execFileSync('openssl', [
@@ -60,45 +60,69 @@ async function main() {
 
   console.log(`Opening ${UPSTREAM_URL} in headless Chrome...`);
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
-  let extracted;
+  const serverBuffers = {};
+  let ipaLink = null;
 
   try {
-    const page = await browser.newPage();
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await context.newPage();
     await page.goto(UPSTREAM_URL, { waitUntil: 'networkidle', timeout: 45000 });
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(2000);
 
-    extracted = await page.evaluate(() => {
-      const results = {};
-      const links = [...document.querySelectorAll('a[href^="data:application/x-apple-aspen-config"]')];
-
-      for (let sid = 1; sid <= 5; sid++) {
-        const expectedFile = `locketfreesever${sid}.mobileconfig`;
-        let match = links.find((a) => (a.getAttribute('download') || '').toLowerCase() === expectedFile);
-
-        if (!match) {
-          match = links.find((a) => {
-            const card = a.closest('article, section, div[class*="rounded"], div[class*="border"]');
-            const txt = card ? card.innerText : '';
-            return new RegExp(`SERVER\\s*${sid}\\b|${expectedFile}`, 'i').test(txt);
-          });
-        }
-
-        const href = match ? match.getAttribute('href') : '';
-        const b64 = href.includes('base64,') ? href.split('base64,')[1].trim() : '';
-        results[sid] = b64 || null;
+    for (let sid = 1; sid <= 5; sid++) {
+      const btn = page.locator(`button:has-text("Tải cấu hình Server ${sid}")`).first();
+      const count = await btn.count();
+      if (count === 0 || (await btn.isDisabled())) {
+        console.log(`Server ${sid}: button missing or disabled (maintenance).`);
+        serverBuffers[sid] = null;
+        continue;
       }
 
-      // Check MediaFire IPA link if visible
-      const ipaLink = document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null;
-      return { servers: results, ipaLink, totalLinks: links.length };
-    });
+      try {
+        const [download] = await Promise.all([
+          page.waitForEvent('download', { timeout: 6000 }),
+          btn.click(),
+        ]);
+        const dlPath = await download.path();
+        if (dlPath) {
+          serverBuffers[sid] = fs.readFileSync(dlPath);
+          console.log(`Server ${sid}: downloaded ${serverBuffers[sid].length} bytes.`);
+          continue;
+        }
+      } catch {
+        // Fallback: check if clicking revealed a data: link
+        const dataHref = await page.evaluate((id) => {
+          const links = [...document.querySelectorAll('a[href^="data:application/x-apple-aspen-config"]')];
+          const found = links.find((a) => (a.getAttribute('download') || '').includes(`sever${id}`)) || links[links.length - 1];
+          return found ? found.getAttribute('href') : null;
+        }, sid);
+
+        if (dataHref && dataHref.includes('base64,')) {
+          serverBuffers[sid] = Buffer.from(dataHref.split('base64,')[1].trim(), 'base64');
+          console.log(`Server ${sid}: extracted from fallback link (${serverBuffers[sid].length} bytes).`);
+        } else {
+          console.log(`Server ${sid}: no download triggered (maintenance).`);
+          serverBuffers[sid] = null;
+        }
+      }
+    }
+
+    // Check IPA link on #ipa tab
+    const ipaTab = page.locator('button:has-text("Locket Gold IPA")').first();
+    if (await ipaTab.count()) {
+      await ipaTab.click();
+      await page.waitForTimeout(500);
+      ipaLink = await page.evaluate(() => {
+        return document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null;
+      });
+    }
   } finally {
     await browser.close();
   }
 
-  console.log(`Found ${extracted.totalLinks} .mobileconfig link(s) in rendered DOM.`);
-  if (extracted.totalLinks === 0) {
-    console.log('No mobileconfig links rendered; keeping current index.html.');
+  const foundCount = Object.values(serverBuffers).filter(Boolean).length;
+  if (foundCount === 0) {
+    console.log('Could not capture any .mobileconfig downloads; keeping current index.html.');
     return;
   }
 
@@ -110,10 +134,10 @@ async function main() {
     let activeCount = 0;
 
     for (let sid = 1; sid <= 5; sid++) {
-      const b64 = extracted.servers[sid];
-      if (b64) {
+      const buf = serverBuffers[sid];
+      if (buf && buf.length > 500) {
         activeCount++;
-        const updated = resignMobileConfig(b64, tmpDir, cert, sid);
+        const updated = resignBuffer(buf, tmpDir, cert, sid);
         const patchRe = new RegExp(
           `(id:\\s*${sid},[\\s\\S]*?size:\\s*')[^']*(',[\\s\\S]*?sha256:\\s*')[^']*(',[\\s\\S]*?dataUri:\\s*)"[^"]*"(,[\\s\\S]*?maintenance:\\s*)(?:true|false)`
         );
@@ -121,7 +145,7 @@ async function main() {
           patchRe,
           `$1${updated.size}$2${updated.sha256}$3${JSON.stringify(updated.dataUri)}$4false`
         );
-        console.log(`Server ${sid}: synced & re-signed (${updated.size})`);
+        console.log(`Server ${sid}: re-signed as quyen07 (${updated.size})`);
       } else {
         const maintRe = new RegExp(
           `(id:\\s*${sid},[\\s\\S]*?dataUri:\\s*)"[^"]*"(,[\\s\\S]*?maintenance:\\s*)(?:true|false)`
@@ -136,10 +160,10 @@ async function main() {
       `${activeCount}/5 tệp sẵn sàng • Chuẩn MIME Safari iOS`
     );
 
-    if (extracted.ipaLink) {
+    if (ipaLink) {
       indexHtml = indexHtml.replace(
         /https:\/\/www\.mediafire\.com\/file\/[^\s"'<>]+/g,
-        extracted.ipaLink
+        ipaLink
       );
     }
 
