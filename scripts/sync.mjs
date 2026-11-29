@@ -3,17 +3,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
+import { chromium } from 'playwright-core';
 
 const UPSTREAM_URL = 'https://quyt.vercel.app';
 const INDEX_PATH = path.resolve(process.cwd(), 'index.html');
-
-async function fetchText(url) {
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SyncBot/1.0)' },
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  return res.text();
-}
 
 function ensureCert(tmpDir) {
   const keyPath = path.join(tmpDir, 'quyen07.key');
@@ -40,7 +33,6 @@ function resignMobileConfig(base64Payload, tmpDir, cert, index) {
       '-in', rawIn, '-out', xmlRaw,
     ], { stdio: 'ignore' });
   } catch {
-    // Fallback if unsigned XML
     fs.copyFileSync(rawIn, xmlRaw);
   }
 
@@ -66,28 +58,47 @@ async function main() {
     throw new Error('index.html not found in repository root.');
   }
 
-  console.log(`Fetching ${UPSTREAM_URL}...`);
-  const html = await fetchText(UPSTREAM_URL);
+  console.log(`Opening ${UPSTREAM_URL} in headless Chrome...`);
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  let extracted;
 
-  // Collect HTML + any same-origin JS bundles
-  const scriptSrcs = [...html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)]
-    .map((m) => m[1])
-    .filter((src) => !src.startsWith('http') || src.startsWith(UPSTREAM_URL));
+  try {
+    const page = await browser.newPage();
+    await page.goto(UPSTREAM_URL, { waitUntil: 'networkidle', timeout: 45000 });
+    await page.waitForTimeout(2500);
 
-  let corpus = html;
-  for (const src of scriptSrcs) {
-    try {
-      const fullUrl = new URL(src, UPSTREAM_URL).toString();
-      corpus += '\n' + (await fetchText(fullUrl));
-    } catch (err) {
-      console.warn(`Skipped script ${src}: ${err.message}`);
-    }
+    extracted = await page.evaluate(() => {
+      const results = {};
+      const links = [...document.querySelectorAll('a[href^="data:application/x-apple-aspen-config"]')];
+
+      for (let sid = 1; sid <= 5; sid++) {
+        const expectedFile = `locketfreesever${sid}.mobileconfig`;
+        let match = links.find((a) => (a.getAttribute('download') || '').toLowerCase() === expectedFile);
+
+        if (!match) {
+          match = links.find((a) => {
+            const card = a.closest('article, section, div[class*="rounded"], div[class*="border"]');
+            const txt = card ? card.innerText : '';
+            return new RegExp(`SERVER\\s*${sid}\\b|${expectedFile}`, 'i').test(txt);
+          });
+        }
+
+        const href = match ? match.getAttribute('href') : '';
+        const b64 = href.includes('base64,') ? href.split('base64,')[1].trim() : '';
+        results[sid] = b64 || null;
+      }
+
+      // Check MediaFire IPA link if visible
+      const ipaLink = document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null;
+      return { servers: results, ipaLink, totalLinks: links.length };
+    });
+  } finally {
+    await browser.close();
   }
 
-  // Match mobileconfig data URIs
-  const dataUriMatches = [...corpus.matchAll(/data:application\/x-apple-aspen-config;base64,([A-Za-z0-9+/=]+)/g)];
-  if (dataUriMatches.length === 0) {
-    console.log('No mobileconfig base64 payloads found in upstream HTML/JS; keeping current index.html.');
+  console.log(`Found ${extracted.totalLinks} .mobileconfig link(s) in rendered DOM.`);
+  if (extracted.totalLinks === 0) {
+    console.log('No mobileconfig links rendered; keeping current index.html.');
     return;
   }
 
@@ -96,21 +107,13 @@ async function main() {
 
   try {
     const cert = ensureCert(tmpDir);
-    const serverIds = [1, 2, 3, 4, 5];
     let activeCount = 0;
 
-    for (const sid of serverIds) {
-      // Look for payload near server filename or SERVER X marker
-      const markerRegex = new RegExp(
-        `(?:locketfreesever${sid}\\.mobileconfig|SERVER\\s*${sid})[\\s\\S]{0,2500}?data:application\\/x-apple-aspen-config;base64,([A-Za-z0-9+/=]+)`,
-        'i'
-      );
-      const match = corpus.match(markerRegex);
-      const isMaintenance = !match;
-
-      if (!isMaintenance) {
+    for (let sid = 1; sid <= 5; sid++) {
+      const b64 = extracted.servers[sid];
+      if (b64) {
         activeCount++;
-        const updated = resignMobileConfig(match[1], tmpDir, cert, sid);
+        const updated = resignMobileConfig(b64, tmpDir, cert, sid);
         const patchRe = new RegExp(
           `(id:\\s*${sid},[\\s\\S]*?size:\\s*')[^']*(',[\\s\\S]*?sha256:\\s*')[^']*(',[\\s\\S]*?dataUri:\\s*)"[^"]*"(,[\\s\\S]*?maintenance:\\s*)(?:true|false)`
         );
@@ -128,18 +131,15 @@ async function main() {
       }
     }
 
-    // Update status summary text
     indexHtml = indexHtml.replace(
       /\d+\/5 tệp sẵn sàng[^<]*/,
       `${activeCount}/5 tệp sẵn sàng • Chuẩn MIME Safari iOS`
     );
 
-    // Sync MediaFire IPA link if present
-    const mfMatch = corpus.match(/https:\/\/www\.mediafire\.com\/file\/[^\s"'<>]+/);
-    if (mfMatch) {
+    if (extracted.ipaLink) {
       indexHtml = indexHtml.replace(
         /https:\/\/www\.mediafire\.com\/file\/[^\s"'<>]+/g,
-        mfMatch[0]
+        extracted.ipaLink
       );
     }
 
