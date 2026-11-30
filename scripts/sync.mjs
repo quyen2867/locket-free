@@ -53,6 +53,20 @@ function resignBuffer(rawBuf, tmpDir, cert, index) {
   };
 }
 
+async function captureDownload(page, locator) {
+  try {
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 6000 }),
+      locator.click(),
+    ]);
+    const dlPath = await download.path();
+    if (dlPath) return fs.readFileSync(dlPath);
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 async function main() {
   if (!fs.existsSync(INDEX_PATH)) {
     throw new Error('index.html not found in repository root.');
@@ -61,6 +75,7 @@ async function main() {
   console.log(`Opening ${UPSTREAM_URL} in headless Chrome...`);
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
   const serverBuffers = {};
+  const srBuffers = {};
   let ipaLink = null;
 
   try {
@@ -69,61 +84,56 @@ async function main() {
     await page.goto(UPSTREAM_URL, { waitUntil: 'networkidle', timeout: 45000 });
     await page.waitForTimeout(2000);
 
+    // 1. Sync 5 DNS Servers
     for (let sid = 1; sid <= 5; sid++) {
       const btn = page.locator(`button:has-text("Tải cấu hình Server ${sid}")`).first();
-      const count = await btn.count();
-      if (count === 0 || (await btn.isDisabled())) {
-        console.log(`Server ${sid}: button missing or disabled (maintenance).`);
+      if ((await btn.count()) === 0 || (await btn.isDisabled())) {
         serverBuffers[sid] = null;
         continue;
       }
+      serverBuffers[sid] = await captureDownload(page, btn);
+      if (serverBuffers[sid]) console.log(`DNS Server ${sid}: ${serverBuffers[sid].length} bytes.`);
+    }
 
-      try {
-        const [download] = await Promise.all([
-          page.waitForEvent('download', { timeout: 6000 }),
-          btn.click(),
-        ]);
-        const dlPath = await download.path();
-        if (dlPath) {
-          serverBuffers[sid] = fs.readFileSync(dlPath);
-          console.log(`Server ${sid}: downloaded ${serverBuffers[sid].length} bytes.`);
-          continue;
+    // 2. Switch to Shadowrocket tab and capture 2 anti-revoke + 3 config/module files
+    const srTab = page.locator('button:has-text("Shadowrocket"), a:has-text("Shadowrocket")').first();
+    if (await srTab.count()) {
+      await srTab.click();
+      await page.waitForTimeout(1000);
+
+      const srTargets = [
+        { key: 'LocketGold.mobileconfig', selectors: ['LocketGold.mobileconfig', 'Chống thu hồi #1'] },
+        { key: 'locketlam.mobileconfig', selectors: ['locketlam.mobileconfig', 'Chống thu hồi #2'] },
+        { key: 'All_In_One.sgmodule', selectors: ['All_In_One.sgmodule', 'All In One VIP'] },
+        { key: 'All_In_One.conf', selectors: ['All_In_One.conf', 'Cấu hình: All In One'] },
+        { key: 'locketmphong.conf', selectors: ['locketmphong.conf', 'Locket Gold v9.5'] },
+      ];
+
+      for (const item of srTargets) {
+        let buf = null;
+        for (const text of item.selectors) {
+          const cardBtn = page.locator(`article:has-text("${text}") button, div:has-text("${text}") >> button:has-text("Tải")`).first();
+          if (await cardBtn.count()) {
+            buf = await captureDownload(page, cardBtn);
+            if (buf) break;
+          }
         }
-      } catch {
-        // Fallback: check if clicking revealed a data: link
-        const dataHref = await page.evaluate((id) => {
-          const links = [...document.querySelectorAll('a[href^="data:application/x-apple-aspen-config"]')];
-          const found = links.find((a) => (a.getAttribute('download') || '').includes(`sever${id}`)) || links[links.length - 1];
-          return found ? found.getAttribute('href') : null;
-        }, sid);
-
-        if (dataHref && dataHref.includes('base64,')) {
-          serverBuffers[sid] = Buffer.from(dataHref.split('base64,')[1].trim(), 'base64');
-          console.log(`Server ${sid}: extracted from fallback link (${serverBuffers[sid].length} bytes).`);
-        } else {
-          console.log(`Server ${sid}: no download triggered (maintenance).`);
-          serverBuffers[sid] = null;
+        if (buf) {
+          srBuffers[item.key] = buf;
+          console.log(`Shadowrocket ${item.key}: ${buf.length} bytes.`);
         }
       }
     }
 
-    // Check IPA link on #ipa tab
-    const ipaTab = page.locator('button:has-text("Locket Gold IPA")').first();
+    // 3. Check IPA link
+    const ipaTab = page.locator('button:has-text("Locket Gold IPA"), a:has-text("Locket Gold IPA")').first();
     if (await ipaTab.count()) {
       await ipaTab.click();
       await page.waitForTimeout(500);
-      ipaLink = await page.evaluate(() => {
-        return document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null;
-      });
+      ipaLink = await page.evaluate(() => document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null);
     }
   } finally {
     await browser.close();
-  }
-
-  const foundCount = Object.values(serverBuffers).filter(Boolean).length;
-  if (foundCount === 0) {
-    console.log('Could not capture any .mobileconfig downloads; keeping current index.html.');
-    return;
   }
 
   let indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
@@ -145,13 +155,11 @@ async function main() {
           patchRe,
           `$1${updated.size}$2${updated.sha256}$3${JSON.stringify(updated.dataUri)}$4false`
         );
-        console.log(`Server ${sid}: re-signed as quyen07 (${updated.size})`);
       } else {
         const maintRe = new RegExp(
           `(id:\\s*${sid},[\\s\\S]*?dataUri:\\s*)"[^"]*"(,[\\s\\S]*?maintenance:\\s*)(?:true|false)`
         );
         indexHtml = indexHtml.replace(maintRe, `$1""$2true`);
-        console.log(`Server ${sid}: marked as maintenance`);
       }
     }
 
@@ -160,15 +168,39 @@ async function main() {
       `${activeCount}/5 tệp sẵn sàng • Chuẩn MIME Safari iOS`
     );
 
+    // Embed Shadowrocket real files
+    const srMap = {};
+    for (const [name, buf] of Object.entries(srBuffers)) {
+      if (name.endsWith('.mobileconfig')) {
+        srMap[name] = resignBuffer(buf, tmpDir, cert, name).dataUri;
+      } else {
+        const txt = buf.toString('utf8').replaceAll('quýt💤', 'quyen07').replaceAll('quýt', 'quyen07');
+        srMap[name] = `data:text/plain;charset=utf-8,${encodeURIComponent(txt)}`;
+      }
+    }
+
+    if (Object.keys(srMap).length > 0) {
+      const injectBlock = `window.SR_REAL_FILES = ${JSON.stringify(srMap)};`;
+      if (indexHtml.includes('window.SR_REAL_FILES =')) {
+        indexHtml = indexHtml.replace(/window\.SR_REAL_FILES = \{[\s\S]*?\};/, injectBlock);
+      } else {
+        indexHtml = indexHtml.replace(
+          'window.downloadSRFile = function(filename) {',
+          `${injectBlock}\n    window.downloadSRFile = function(filename) {\n      if (window.SR_REAL_FILES && window.SR_REAL_FILES[filename]) {\n        const a = document.createElement('a'); a.href = window.SR_REAL_FILES[filename]; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); showToast('Đang tải ' + filename + '...', 'success'); return;\n      }`
+        );
+        indexHtml = indexHtml.replace(
+          "triggerSampleDownload(fname, `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\\n<!-- Anti-Revoke ${fname} -->\\n<plist version=\"1.0\"><dict></dict></plist>`);",
+          "if (window.SR_REAL_FILES && window.SR_REAL_FILES[fname]) { window.location.href = window.SR_REAL_FILES[fname]; showToast('Đang tải ' + fname + '...', 'success'); } else { triggerSampleDownload(fname, `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\\n<!-- Anti-Revoke ${fname} -->\\n<plist version=\"1.0\"><dict></dict></plist>`); }"
+        );
+      }
+    }
+
     if (ipaLink) {
-      indexHtml = indexHtml.replace(
-        /https:\/\/www\.mediafire\.com\/file\/[^\s"'<>]+/g,
-        ipaLink
-      );
+      indexHtml = indexHtml.replace(/https:\/\/www\.mediafire\.com\/file\/[^\s"'<>]+/g, ipaLink);
     }
 
     fs.writeFileSync(INDEX_PATH, indexHtml, 'utf8');
-    console.log(`Sync complete. Active servers: ${activeCount}/5`);
+    console.log(`Sync complete. DNS: ${activeCount}/5, Shadowrocket: ${Object.keys(srMap).length}/5`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
