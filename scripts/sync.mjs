@@ -6,7 +6,9 @@ import os from 'node:os';
 import { chromium } from 'playwright-core';
 
 const UPSTREAM_URL = 'https://quyt.vercel.app';
+const SITE_ORIGIN = 'https://locket-free.vercel.app';
 const INDEX_PATH = path.resolve(process.cwd(), 'index.html');
+const SR_DIR = path.resolve(process.cwd(), 'sr');
 
 function ensureCert(tmpDir) {
   const keyPath = path.join(tmpDir, 'quyen07.key');
@@ -26,7 +28,6 @@ function resignBuffer(rawBuf, tmpDir, cert, index) {
   const signedOut = path.join(tmpDir, `out_${index}.mobileconfig`);
 
   fs.writeFileSync(rawIn, rawBuf);
-
   try {
     execFileSync('openssl', [
       'smime', '-verify', '-noverify', '-inform', 'DER',
@@ -61,9 +62,7 @@ async function captureDownloadWithName(page, locator) {
     ]);
     const dlPath = await download.path();
     const filename = download.suggestedFilename();
-    if (dlPath && filename) {
-      return { filename, buf: fs.readFileSync(dlPath) };
-    }
+    if (dlPath && filename) return { filename, buf: fs.readFileSync(dlPath) };
   } catch {
     return null;
   }
@@ -71,9 +70,7 @@ async function captureDownloadWithName(page, locator) {
 }
 
 async function main() {
-  if (!fs.existsSync(INDEX_PATH)) {
-    throw new Error('index.html not found in repository root.');
-  }
+  if (!fs.existsSync(INDEX_PATH)) throw new Error('index.html not found.');
 
   console.log(`Opening ${UPSTREAM_URL} in headless Chrome...`);
   const browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -87,7 +84,6 @@ async function main() {
     await page.goto(UPSTREAM_URL, { waitUntil: 'networkidle', timeout: 45000 });
     await page.waitForTimeout(2000);
 
-    // 1. Sync 5 DNS Servers
     for (let sid = 1; sid <= 5; sid++) {
       const btn = page.locator(`button:has-text("Tải cấu hình Server ${sid}")`).first();
       if ((await btn.count()) === 0 || (await btn.isDisabled())) {
@@ -96,10 +92,8 @@ async function main() {
       }
       const res = await captureDownloadWithName(page, btn);
       serverBuffers[sid] = res ? res.buf : null;
-      if (serverBuffers[sid]) console.log(`DNS Server ${sid}: ${serverBuffers[sid].length} bytes.`);
     }
 
-    // 2. Open Shadowrocket page directly via #shadowrocket
     await page.goto(`${UPSTREAM_URL}/#shadowrocket`, { waitUntil: 'networkidle', timeout: 45000 });
     await page.waitForTimeout(1500);
 
@@ -118,7 +112,6 @@ async function main() {
       }
     }
 
-    // 3. Check IPA link
     await page.goto(`${UPSTREAM_URL}/#ipa`, { waitUntil: 'networkidle', timeout: 45000 });
     await page.waitForTimeout(1000);
     ipaLink = await page.evaluate(() => document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null);
@@ -128,6 +121,7 @@ async function main() {
 
   let indexHtml = fs.readFileSync(INDEX_PATH, 'utf8');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'locket-sync-'));
+  fs.mkdirSync(SR_DIR, { recursive: true });
 
   try {
     const cert = ensureCert(tmpDir);
@@ -164,7 +158,11 @@ async function main() {
         srMap[name] = resignBuffer(buf, tmpDir, cert, name).dataUri;
       } else {
         const txt = buf.toString('utf8').replaceAll('quýt💤', 'quyen07').replaceAll('quýt', 'quyen07');
-        srMap[name] = `data:text/plain;charset=utf-8,${encodeURIComponent(txt)}`;
+        fs.writeFileSync(path.join(SR_DIR, name), txt, 'utf8');
+        const publicUrl = `${SITE_ORIGIN}/sr/${encodeURIComponent(name)}`;
+        srMap[name] = name.endsWith('.sgmodule')
+          ? `shadowrocket://install?module=${encodeURIComponent(publicUrl)}`
+          : `shadowrocket://config/add/${encodeURIComponent(publicUrl)}`;
       }
     }
 
@@ -175,7 +173,7 @@ async function main() {
       } else {
         indexHtml = indexHtml.replace(
           'window.downloadSRFile = function(filename) {',
-          `${injectBlock}\n    window.downloadSRFile = function(filename) {\n      if (window.SR_REAL_FILES && window.SR_REAL_FILES[filename]) {\n        const a = document.createElement('a'); a.href = window.SR_REAL_FILES[filename]; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); showToast('Đang tải ' + filename + '...', 'success'); return;\n      }`
+          `${injectBlock}\n    window.downloadSRFile = function(filename) {\n      if (window.SR_REAL_FILES && window.SR_REAL_FILES[filename]) {\n        window.location.href = window.SR_REAL_FILES[filename]; showToast('Đang mở Shadowrocket để cài ' + filename + '...', 'success'); return;\n      }`
         );
         indexHtml = indexHtml.replace(
           "triggerSampleDownload(fname, `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\\n<!-- Anti-Revoke ${fname} -->\\n<plist version=\"1.0\"><dict></dict></plist>`);",
