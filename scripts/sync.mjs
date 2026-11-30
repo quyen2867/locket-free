@@ -57,8 +57,8 @@ function resignBuffer(rawBuf, tmpDir, cert, index) {
 async function captureDownloadWithName(page, locator) {
   try {
     const [download] = await Promise.all([
-      page.waitForEvent('download', { timeout: 3500 }),
-      locator.click(),
+      page.waitForEvent('download', { timeout: 4000 }),
+      locator.click({ timeout: 4000 }),
     ]);
     const dlPath = await download.path();
     const filename = download.suggestedFilename();
@@ -92,32 +92,37 @@ async function main() {
       }
       const res = await captureDownloadWithName(page, btn);
       serverBuffers[sid] = res ? res.buf : null;
+      if (serverBuffers[sid]) console.log(`DNS Server ${sid}: ${serverBuffers[sid].length} bytes.`);
     }
 
     const srTab = page.locator('button:has-text("Shadowrocket"), a:has-text("Shadowrocket")').first();
     if (await srTab.count()) await srTab.click();
     await page.waitForTimeout(1500);
 
-    const srBtns = page.locator('button:visible, a[download]:visible, a[href^="data:"]:visible');
-    const totalBtns = await srBtns.count();
-    console.log(`Visible buttons on Shadowrocket tab: ${totalBtns}`);
-    for (let i = 0; i < totalBtns; i++) {
-      const el = srBtns.nth(i);
-      const label = ((await el.innerText()) || '').replace(/\s+/g, ' ').trim();
-      if (!label || /Tất cả|Mô-đun \(|Cấu hình \(|5 Server|IPA|Donate|Sao chép|Xác minh|Hướng dẫn|Phần 1|Phần 2|Sáng|Tối/i.test(label)) continue;
-      if (/Server \d/i.test(label)) continue;
+    const srLabels = await page.evaluate(() => {
+      return [...document.querySelectorAll('button')]
+        .filter((b) => b.offsetParent !== null)
+        .map((b) => (b.innerText || '').replace(/\s+/g, ' ').trim())
+        .filter((t) => /Tải /i.test(t) && !/Server \d/i.test(t));
+    });
 
-      console.log(`Trying SR button: "${label}"`);
-      const res = await captureDownloadWithName(page, el);
+    console.log('SR download buttons found:', srLabels);
+    for (const label of srLabels) {
+      const btn = page.locator('button:visible', { hasText: label }).first();
+      if ((await btn.count()) === 0) continue;
+      const res = await captureDownloadWithName(page, btn);
       if (res && res.buf.length > 100) {
         srBuffers[res.filename] = res.buf;
         console.log(`Shadowrocket ${res.filename}: ${res.buf.length} bytes.`);
       }
     }
 
-    await page.goto(`${UPSTREAM_URL}/#ipa`, { waitUntil: 'networkidle', timeout: 45000 });
-    await page.waitForTimeout(1000);
-    ipaLink = await page.evaluate(() => document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null);
+    const ipaTab = page.locator('button:has-text("Locket Gold IPA"), a:has-text("Locket Gold IPA")').first();
+    if (await ipaTab.count()) {
+      await ipaTab.click();
+      await page.waitForTimeout(800);
+      ipaLink = await page.evaluate(() => document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null);
+    }
   } finally {
     await browser.close();
   }
