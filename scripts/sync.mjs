@@ -94,17 +94,20 @@ async function main() {
       serverBuffers[sid] = res ? res.buf : null;
     }
 
-    await page.goto(`${UPSTREAM_URL}/#shadowrocket`, { waitUntil: 'networkidle', timeout: 45000 });
+    const srTab = page.locator('button:has-text("Shadowrocket"), a:has-text("Shadowrocket")').first();
+    if (await srTab.count()) await srTab.click();
     await page.waitForTimeout(1500);
 
-    const srBtns = page.locator('button:visible, a[download]:visible');
+    const srBtns = page.locator('button:visible, a[download]:visible, a[href^="data:"]:visible');
     const totalBtns = await srBtns.count();
+    console.log(`Visible buttons on Shadowrocket tab: ${totalBtns}`);
     for (let i = 0; i < totalBtns; i++) {
       const el = srBtns.nth(i);
-      const label = ((await el.innerText()) || '').trim();
-      if (!label || /Tất cả|Mô-đun|Cấu hình|5 Server|IPA|Donate|Sao chép|Xác minh|Hướng dẫn/i.test(label)) continue;
-      if (!/Tải|Download|\.mobileconfig|\.sgmodule|\.conf/i.test(label)) continue;
+      const label = ((await el.innerText()) || '').replace(/\s+/g, ' ').trim();
+      if (!label || /Tất cả|Mô-đun \(|Cấu hình \(|5 Server|IPA|Donate|Sao chép|Xác minh|Hướng dẫn|Phần 1|Phần 2|Sáng|Tối/i.test(label)) continue;
+      if (/Server \d/i.test(label)) continue;
 
+      console.log(`Trying SR button: "${label}"`);
       const res = await captureDownloadWithName(page, el);
       if (res && res.buf.length > 100) {
         srBuffers[res.filename] = res.buf;
