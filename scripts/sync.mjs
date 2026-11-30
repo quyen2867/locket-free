@@ -53,14 +53,17 @@ function resignBuffer(rawBuf, tmpDir, cert, index) {
   };
 }
 
-async function captureDownload(page, locator) {
+async function captureDownloadWithName(page, locator) {
   try {
     const [download] = await Promise.all([
-      page.waitForEvent('download', { timeout: 6000 }),
+      page.waitForEvent('download', { timeout: 3500 }),
       locator.click(),
     ]);
     const dlPath = await download.path();
-    if (dlPath) return fs.readFileSync(dlPath);
+    const filename = download.suggestedFilename();
+    if (dlPath && filename) {
+      return { filename, buf: fs.readFileSync(dlPath) };
+    }
   } catch {
     return null;
   }
@@ -91,47 +94,34 @@ async function main() {
         serverBuffers[sid] = null;
         continue;
       }
-      serverBuffers[sid] = await captureDownload(page, btn);
+      const res = await captureDownloadWithName(page, btn);
+      serverBuffers[sid] = res ? res.buf : null;
       if (serverBuffers[sid]) console.log(`DNS Server ${sid}: ${serverBuffers[sid].length} bytes.`);
     }
 
-    // 2. Switch to Shadowrocket tab and capture 2 anti-revoke + 3 config/module files
-    const srTab = page.locator('button:has-text("Shadowrocket"), a:has-text("Shadowrocket")').first();
-    if (await srTab.count()) {
-      await srTab.click();
-      await page.waitForTimeout(1000);
+    // 2. Open Shadowrocket page directly via #shadowrocket
+    await page.goto(`${UPSTREAM_URL}/#shadowrocket`, { waitUntil: 'networkidle', timeout: 45000 });
+    await page.waitForTimeout(1500);
 
-      const srTargets = [
-        { key: 'LocketGold.mobileconfig', selectors: ['LocketGold.mobileconfig', 'Chống thu hồi #1'] },
-        { key: 'locketlam.mobileconfig', selectors: ['locketlam.mobileconfig', 'Chống thu hồi #2'] },
-        { key: 'All_In_One.sgmodule', selectors: ['All_In_One.sgmodule', 'All In One VIP'] },
-        { key: 'All_In_One.conf', selectors: ['All_In_One.conf', 'Cấu hình: All In One'] },
-        { key: 'locketmphong.conf', selectors: ['locketmphong.conf', 'Locket Gold v9.5'] },
-      ];
+    const srBtns = page.locator('button:visible, a[download]:visible');
+    const totalBtns = await srBtns.count();
+    for (let i = 0; i < totalBtns; i++) {
+      const el = srBtns.nth(i);
+      const label = ((await el.innerText()) || '').trim();
+      if (!label || /Tất cả|Mô-đun|Cấu hình|5 Server|IPA|Donate|Sao chép|Xác minh|Hướng dẫn/i.test(label)) continue;
+      if (!/Tải|Download|\.mobileconfig|\.sgmodule|\.conf/i.test(label)) continue;
 
-      for (const item of srTargets) {
-        let buf = null;
-        for (const text of item.selectors) {
-          const cardBtn = page.locator(`article:has-text("${text}") button, div:has-text("${text}") >> button:has-text("Tải")`).first();
-          if (await cardBtn.count()) {
-            buf = await captureDownload(page, cardBtn);
-            if (buf) break;
-          }
-        }
-        if (buf) {
-          srBuffers[item.key] = buf;
-          console.log(`Shadowrocket ${item.key}: ${buf.length} bytes.`);
-        }
+      const res = await captureDownloadWithName(page, el);
+      if (res && res.buf.length > 100) {
+        srBuffers[res.filename] = res.buf;
+        console.log(`Shadowrocket ${res.filename}: ${res.buf.length} bytes.`);
       }
     }
 
     // 3. Check IPA link
-    const ipaTab = page.locator('button:has-text("Locket Gold IPA"), a:has-text("Locket Gold IPA")').first();
-    if (await ipaTab.count()) {
-      await ipaTab.click();
-      await page.waitForTimeout(500);
-      ipaLink = await page.evaluate(() => document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null);
-    }
+    await page.goto(`${UPSTREAM_URL}/#ipa`, { waitUntil: 'networkidle', timeout: 45000 });
+    await page.waitForTimeout(1000);
+    ipaLink = await page.evaluate(() => document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null);
   } finally {
     await browser.close();
   }
@@ -168,7 +158,6 @@ async function main() {
       `${activeCount}/5 tệp sẵn sàng • Chuẩn MIME Safari iOS`
     );
 
-    // Embed Shadowrocket real files
     const srMap = {};
     for (const [name, buf] of Object.entries(srBuffers)) {
       if (name.endsWith('.mobileconfig')) {
