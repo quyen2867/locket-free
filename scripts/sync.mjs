@@ -197,7 +197,6 @@ async function main() {
         );
       }
 
-      // Upgrade renderSRFiles to show direct <a href="shadowrocket://..."> + Download file + Copy link
       const renderStart = indexHtml.indexOf('    function renderSRFiles() {');
       const renderEnd = indexHtml.indexOf('    window.downloadSRFile = function(');
       if (renderStart !== -1 && renderEnd !== -1) {
@@ -209,8 +208,10 @@ async function main() {
       const mutedCls = isLight ? 'text-slate-600' : 'text-slate-400';
 
       grid.innerHTML = filtered.map(item => {
-        const srScheme = (window.SR_REAL_FILES && window.SR_REAL_FILES[item.file]) ? window.SR_REAL_FILES[item.file] : '#';
         const rawUrl = '${SITE_ORIGIN}/sr/' + item.file;
+        const srScheme = item.file.endsWith('.sgmodule')
+          ? 'shadowrocket://install?module=' + rawUrl
+          : 'shadowrocket://config/add/' + rawUrl;
         return \`
         <article class="rounded-2xl border \${cardCls} p-5 flex flex-col justify-between gap-4">
           <div class="space-y-3">
