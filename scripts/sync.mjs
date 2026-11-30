@@ -95,9 +95,17 @@ async function main() {
       if (serverBuffers[sid]) console.log(`DNS Server ${sid}: ${serverBuffers[sid].length} bytes.`);
     }
 
-    const srTab = page.locator('button:has-text("Shadowrocket"), a:has-text("Shadowrocket")').first();
-    if (await srTab.count()) await srTab.click();
-    await page.waitForTimeout(1500);
+    await page.goto(`${UPSTREAM_URL}/#shadowrocket`, { waitUntil: 'networkidle', timeout: 45000 });
+    await page.waitForTimeout(1000);
+    if ((await page.locator('text=Chống thu hồi #1').count()) === 0) {
+      const srTabs = page.locator('button:has-text("Shadowrocket"), a:has-text("Shadowrocket")');
+      const cnt = await srTabs.count();
+      for (let t = 0; t < cnt; t++) {
+        await srTabs.nth(t).click().catch(() => {});
+        await page.waitForTimeout(800);
+        if (await page.locator('text=Chống thu hồi #1').count()) break;
+      }
+    }
 
     const srLabels = await page.evaluate(() => {
       return [...document.querySelectorAll('button')]
