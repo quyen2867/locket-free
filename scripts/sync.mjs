@@ -95,23 +95,21 @@ async function main() {
       if (serverBuffers[sid]) console.log(`DNS Server ${sid}: ${serverBuffers[sid].length} bytes.`);
     }
 
-    await page.goto(`${UPSTREAM_URL}/#shadowrocket`, { waitUntil: 'networkidle', timeout: 45000 });
-    await page.waitForTimeout(1000);
-    if ((await page.locator('text=Chống thu hồi #1').count()) === 0) {
-      const srTabs = page.locator('button:has-text("Shadowrocket"), a:has-text("Shadowrocket")');
-      const cnt = await srTabs.count();
-      for (let t = 0; t < cnt; t++) {
-        await srTabs.nth(t).click().catch(() => {});
-        await page.waitForTimeout(800);
-        if (await page.locator('text=Chống thu hồi #1').count()) break;
-      }
+    // Bấm chuyển sang tab Shadowrocket và kiểm tra isVisible thật sự
+    const srTabs = page.locator('button:visible:has-text("Shadowrocket"), a:visible:has-text("Shadowrocket")');
+    const cnt = await srTabs.count();
+    for (let t = 0; t < cnt; t++) {
+      await srTabs.nth(t).click().catch(() => {});
+      await page.waitForTimeout(800);
+      const visible = await page.locator('text=LocketGold.mobileconfig').first().isVisible().catch(() => false);
+      if (visible) break;
     }
 
     const srLabels = await page.evaluate(() => {
       return [...document.querySelectorAll('button')]
         .filter((b) => b.offsetParent !== null)
         .map((b) => (b.innerText || '').replace(/\s+/g, ' ').trim())
-        .filter((t) => /Tải /i.test(t) && !/Server \d/i.test(t));
+        .filter((t) => /Tải|Cài|All_In_One|locketmphong|sgmodule|conf/i.test(t) && !/Server \d|1\. Tải bằng Safari/i.test(t));
     });
 
     console.log('SR download buttons found:', srLabels);
@@ -125,9 +123,9 @@ async function main() {
       }
     }
 
-    const ipaTab = page.locator('button:has-text("Locket Gold IPA"), a:has-text("Locket Gold IPA")').first();
+    const ipaTab = page.locator('button:visible:has-text("Locket Gold IPA"), a:visible:has-text("Locket Gold IPA")').first();
     if (await ipaTab.count()) {
-      await ipaTab.click();
+      await ipaTab.click().catch(() => {});
       await page.waitForTimeout(800);
       ipaLink = await page.evaluate(() => document.querySelector('a[href*="mediafire.com/file/"]')?.getAttribute('href') || null);
     }
