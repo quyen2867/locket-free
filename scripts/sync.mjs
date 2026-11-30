@@ -95,7 +95,6 @@ async function main() {
       if (serverBuffers[sid]) console.log(`DNS Server ${sid}: ${serverBuffers[sid].length} bytes.`);
     }
 
-    // Bấm chuyển sang tab Shadowrocket và kiểm tra isVisible thật sự
     const srTabs = page.locator('button:visible:has-text("Shadowrocket"), a:visible:has-text("Shadowrocket")');
     const cnt = await srTabs.count();
     for (let t = 0; t < cnt; t++) {
@@ -113,8 +112,11 @@ async function main() {
     });
 
     console.log('SR download buttons found:', srLabels);
+    const seen = {};
     for (const label of srLabels) {
-      const btn = page.locator('button:visible', { hasText: label }).first();
+      const idx = seen[label] || 0;
+      seen[label] = idx + 1;
+      const btn = page.locator('button:visible', { hasText: label }).nth(idx);
       if ((await btn.count()) === 0) continue;
       const res = await captureDownloadWithName(page, btn);
       if (res && res.buf.length > 100) {
